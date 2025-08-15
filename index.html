@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Symbiotic Slicer</title>
+  <style>
+    :root{
+      --bg0:#07120c;
+      --bg1:#0b1f14;
+      --bg2:#091710;
+      --accent:#00ff88;
+      --accent-dim:#38c172;
+      --danger:#ff5566;
+      --ink:#e6ffe6;
+    }
+    html, body { height: 100%; }
+    body {
+      margin:0; overflow:hidden; cursor:none;
+      background: radial-gradient(1000px 800px at 20% 10%, var(--bg1), var(--bg2)) fixed;
+      color: var(--ink);
+      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+    }
+    /* HUD */
+    .hud {
+      position: fixed; inset: 0 auto auto 0; padding: 16px 18px; display: flex; gap: 18px; align-items: center; z-index: 10; user-select: none;
+    }
+    .score {
+      font-weight: 800; letter-spacing: .5px; font-size: 24px; text-shadow: 0 0 12px rgba(0,255,136,0.35);
+    }
+    .lives { display: flex; gap: 8px; }
+    .heart { width: 22px; height: 22px; filter: drop-shadow(0 0 6px rgba(0,0,0,0.35)); opacity: .95; }
+    .bar {
+      position: fixed; top: 0; left: 0; right: 0; height: 6px;
+      background: linear-gradient(90deg, rgba(0,255,136,0.2), rgba(0,255,136,0));
+      box-shadow: 0 1px 0 rgba(255,255,255,0.04) inset;
+    }
+  
+    /* Overlay */
+    .overlay {
+      position: fixed; inset: 0; display: grid; place-items: center;
+      background: rgba(5,10,8,0.55); backdrop-filter: blur(8px); z-index: 20;
+    }
+    .card {
+      width: min(92vw,560px);
+      background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.03));
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 22px;
+      padding: 28px;
+      box-shadow: 0 30px 60px rgba(0,0,0,0.35), 0 0 0 1px rgba(0,0,0,0.25) inset;
+      text-align: center;
+    }
+    .title {
+      font-weight:900; font-size:34px; margin:0 0 8px; letter-spacing:.3px;
+    }
+    .subtitle {
+      margin:0 0 22px; color:#cde8d4; opacity:.9;
+    }
+    .btnrow { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    .btn {
+      appearance: none; border: none; cursor: pointer; border-radius: 16px;
+      padding: 14px 18px; font-weight: 800; letter-spacing: .4px;
+      background: linear-gradient(180deg, #0de388, #06c574); color: #022012;
+      box-shadow: 0 10px 24px rgba(0,255,136,0.25), 0 2px 0 rgba(0,0,0,0.35) inset;
+      transition: transform 0.08s ease, filter 0.15s ease, box-shadow 0.2s ease;
+    }
+    .btn:active {
+      transform: translateY(1px) scale(0.99);
+      filter: saturate(1.1);
+    }
+    .btn.ghost {
+      background: transparent; color: var(--ink);
+      border: 1px solid rgba(255,255,255,0.12); box-shadow: none;
+    }
+    /* Glowing effect on initial button */
+    .glow-btn {
+      animation: glow 1.5s ease-in-out infinite alternate;
+    }
+    @keyframes glow {
+      from { box-shadow: 0 0 10px var(--accent); }
+      to { box-shadow: 0 0 20px var(--accent); }
+    }
+  
+    /* Helper badge */
+    .badge {
+      position: fixed; right: 12px; bottom: 12px; font-size: 12px; opacity: .7;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+      padding: 6px 10px; border-radius: 999px; user-select: none;
+    }
+  
+    /* Canvas sits behind HUD */
+    canvas { position: fixed; inset: 0; display: block; }
+  </style>
+</head>
+<body>
+  <div class="bar"></div>
+  <canvas id="game"></canvas>
+  
+  <div class="hud">
+    <div class="score" id="score">0</div>
+    <div class="lives" id="lives"></div>
+  </div>
+  
+  <!-- Initial overlay with Start Game button -->
+  <div class="overlay" id="overlay">
+    <div class="card">
+      <h1 class="title" id="ovTitle">Symbiotic Slicer</h1>
+      <p class="subtitle" id="ovText">Press "Start Game" to begin</p>
+      <div class="btnrow">
+        <button class="btn glow-btn" id="startGameBtn">Start Game</button>
+      </div>
+    </div>
+  </div>
+  
+  <div class="badge">Hold left click and slice! • ESC — pause</div>
+  
+  <!-- Hidden image asset: using your logo.png -->
+  <img id="sliceImage" alt="target" style="display:none" src="logo.png" />
+  
+  <script>
+  (()=>{
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const overlay = document.getElementById('overlay');
+    const startGameBtn = document.getElementById('startGameBtn');
+    const img = document.getElementById('sliceImage');
+  
+    let W = innerWidth, H = innerHeight;
+    canvas.width = W; canvas.height = H;
+    addEventListener('resize', ()=>{
+      W = innerWidth; H = innerHeight;
+      canvas.width = W; canvas.height = H;
+    });
+  
+    // --- Game State ---
+    const G = {
+      running: false,
+      paused: false,
+      score: 0,
+      lives: 3,
+      spawnCooldown: 0,
+      slowMo: false,
+      timeScale: 1,
+      gravity: 980, // px/s^2
+      items: [],
+      particles: [],
+      mouse: { x: W/2, y: H/2, down: false, trail: [], trailMax: 14 }
+    };
+  
+    function resetGame(){
+      G.score = 0;
+      G.lives = 3;
+      G.items.length = 0;
+      G.particles.length = 0;
+      G.spawnCooldown = 0;
+      G.running = true;
+      G.paused = false;
+      overlay.style.display = 'none';
+      updateHUD();
+    }
+  
+    // Hearts in HUD
+    function updateHUD(){
+      scoreEl.textContent = G.score;
+      livesEl.innerHTML = '';
+      for(let i=0; i<3; i++){
+        const heart = document.createElement('div');
+        heart.className = 'heart';
+        heart.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+          <path d="M12 21s-6.716-4.393-9.428-7.105C-1.3 12.024.69 6.586 5.2 6.586c2.028 0 3.31 1.08 3.8 1.62.49-.54 1.772-1.62 3.8-1.62 4.51 0 6.5 5.438 2.628 7.309C18.716 16.607 12 21 12 21z" fill="${i < G.lives ? '#ff6b81' : '#274047'}" stroke="#000" stroke-opacity="0.1"/>
+          </svg>`;
+        livesEl.appendChild(heart);
+      }
+    }
+    updateHUD();
+  
+    // --- Input ---
+    canvas.addEventListener('pointerdown', (e)=>{ G.mouse.down = true; pushTrail(e); });
+    addEventListener('pointerup', ()=>{ G.mouse.down = false; });
+    addEventListener('pointermove', (e)=>{ pushTrail(e); });
+    addEventListener('keydown', (e)=>{
+      if(e.code === 'Escape'){ G.paused = !G.paused; }
+      if(e.code === 'Space'){ toggleSlowMo(); }
+    });
+  
+    startGameBtn.addEventListener('click', ()=>{ resetGame(); });
+  
+    function toggleSlowMo(){
+      G.slowMo = !G.slowMo;
+      G.timeScale = G.slowMo ? 0.5 : 1;
+    }
+  
+    function pushTrail(e){
+      const rect = canvas.getBoundingClientRect();
+      G.mouse.x = (e.clientX - rect.left);
+      G.mouse.y = (e.clientY - rect.top);
+      if(G.mouse.down){
+        G.mouse.trail.push({ x: G.mouse.x, y: G.mouse.y, t: performance.now() });
+        if(G.mouse.trail.length > G.mouse.trailMax) G.mouse.trail.shift();
+      }
+    }
+  
+    // --- Items (Fruits) ---
+    function spawnItem(){
+      const size = 72 + Math.random()*28; // px
+      // Ensure fruit spawns fully within horizontal bounds:
+      const x = Math.random() * (W - size) + size/2;
+      const y = H + size; // spawn below screen
+      const ang = (-Math.PI/2) + (Math.random() - 0.5) * 0.6; // mostly upward
+      const speed = 900 + Math.random()*350;
+      const vx = Math.cos(ang) * speed;
+      const vy = Math.sin(ang) * speed;
+      G.items.push({
+        x, y, vx, vy, r: size/2, rot: 0, vr: (Math.random()-0.5)*2,
+        sliced: false, ttl: 12, glow: 0
+      });
+    }
+  
+    function updateItem(it, dt){
+      it.vy += G.gravity * dt;
+      it.x += it.vx * dt;
+      it.y += it.vy * dt;
+      it.rot += it.vr * dt;
+  
+      // Horizontal boundaries: reflect if fruit goes off-screen
+      if(it.x - it.r < 0){
+        it.x = it.r;
+        it.vx = Math.abs(it.vx);
+      }
+      if(it.x + it.r > W){
+        it.x = W - it.r;
+        it.vx = -Math.abs(it.vx);
+      }
+  
+      // Hover glow when cursor is near
+      const dx = it.x - G.mouse.x, dy = it.y - G.mouse.y;
+      const d = Math.hypot(dx, dy);
+      const targetGlow = d < it.r*1.3 ? 1 : 0;
+      it.glow += (targetGlow - it.glow) * Math.min(1, dt*8);
+  
+      // Remove fruit if it goes off bottom (lose life)
+      if(it.y - it.r > H+70){
+        if(!it.sliced){ loseLife(); }
+        it.ttl = 0;
+      }
+    }
+  
+    function loseLife(){
+      if(G.lives > 0){
+        G.lives--;
+        updateHUD();
+        if(G.lives === 0){ gameOver(); }
+      }
+    }
+  
+    function gameOver(){
+      G.running = false;
+      G.paused = false;
+      // Prepare Game Over overlay
+      overlay.innerHTML = `<div class="card">
+        <h1 class="title">Game Over</h1>
+        <p class="subtitle">Your Score: <b>${G.score}</b></p>
+        <div class="btnrow">
+          <button class="btn" id="restartBtn">Play Again</button>
+          <button class="btn ghost" id="slowMoBtn">Slow Motion (Space)</button>
+        </div>
+      </div>`;
+      overlay.style.display = 'grid';
+      document.getElementById('restartBtn').addEventListener('click', resetGame);
+      document.getElementById('slowMoBtn').addEventListener('click', toggleSlowMo);
+    }
+  
+    // --- Particles ---
+    function burst(x, y){
+      for(let i=0; i<18; i++){
+        const a = Math.random()*Math.PI*2;
+        const sp = 200 + Math.random()*600;
+        G.particles.push({
+          x, y,
+          vx: Math.cos(a)*sp,
+          vy: Math.sin(a)*sp,
+          life: 0.6 + Math.random()*0.45,
+          t: 0,
+          s: 2 + Math.random()*3,
+          hue: 140 + Math.random()*40
+        });
+      }
+    }
+  
+    function updateParticles(dt){
+      for(const p of G.particles){
+        p.t += dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 800 * dt;
+      }
+      G.particles = G.particles.filter(p => p.t < p.life);
+    }
+  
+    // --- Slice Collision ---
+    function checkSlices(){
+      if(!G.mouse.down || G.mouse.trail.length < 2) return;
+      for(const it of G.items){
+        if(it.sliced) continue;
+        const a = G.mouse.trail[G.mouse.trail.length-2];
+        const b = G.mouse.trail[G.mouse.trail.length-1];
+        if(segCircle(a.x, a.y, b.x, b.y, it.x, it.y, it.r * 0.9)){
+          it.sliced = true;
+          G.score += 1;
+          updateHUD();
+          burst(it.x, it.y);
+        }
+      }
+    }
+  
+    function segCircle(x1, y1, x2, y2, cx, cy, r){
+      const dx = x2 - x1, dy = y2 - y1;
+      const fx = x1 - cx, fy = y1 - cy;
+      const a = dx*dx + dy*dy;
+      let t = -(fx*dx + fy*dy)/a;
+      t = Math.max(0, Math.min(1, t));
+      const px = x1 + dx*t, py = y1 + dy*t;
+      const dist = (px-cx)**2 + (py-cy)**2;
+      return dist <= r*r;
+    }
+  
+    // --- Rendering ---
+    function drawBackground(){
+      // Subtle grid
+      const grad = ctx.createLinearGradient(0,0,0,H);
+      grad.addColorStop(0, 'rgba(0,255,136,0.06)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0,0,W,H);
+  
+      // Vignette
+      const vig = ctx.createRadialGradient(W/2, H/2, Math.min(W,H)*0.2, W/2, H/2, Math.max(W,H)*0.7);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(0,0,0,0.45)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0,0,W,H);
+    }
+  
+    function drawTrail(){
+      const t = G.mouse.trail;
+      if(t.length < 2) return;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for(let i=1; i<t.length; i++){
+        const p = t[i-1], q = t[i];
+        const w = i === t.length-1 ? 18 : 8;
+        const grad = ctx.createLinearGradient(p.x, p.y, q.x, q.y);
+        grad.addColorStop(0, 'rgba(0,255,136,0)');
+        grad.addColorStop(1, 'rgba(0,255,136,0.7)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(q.x, q.y);
+        ctx.stroke();
+      }
+      // Spark at tip
+      const tip = t[t.length-1];
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 4, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fill();
+    }
+  
+    function drawCursor(){
+      const { x, y, down } = G.mouse;
+      ctx.beginPath();
+      ctx.arc(x, y, 22, 0, Math.PI*2);
+      ctx.strokeStyle = down ? 'rgba(0,255,136,0.65)' : 'rgba(0,255,136,0.35)';
+      ctx.lineWidth = down ? 3.5 : 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 3.5, 0, Math.PI*2);
+      ctx.fillStyle = 'white';
+      ctx.fill();
+    }
+  
+    function drawItems(){
+      for(const it of G.items){
+        const s = it.r * 2;
+        ctx.save();
+        ctx.translate(it.x, it.y);
+        ctx.rotate(it.rot * 0.6);
+        if(it.glow > 0){
+          ctx.shadowColor = 'rgba(0,255,136,0.5)';
+          ctx.shadowBlur = 20 * it.glow;
+        }
+        // Draw rounded fruit using clipping
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(0, 0, s/2, 0, Math.PI*2);
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(img, -s/2, -s/2, s, s);
+        ctx.restore();
+        // Optional outline for better visibility
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(0,40,24,0.65)';
+        ctx.strokeRect(-s/2, -s/2, s, s);
+        ctx.restore();
+      }
+    }
+  
+    function drawParticles(){
+      for(const p of G.particles){
+        const alpha = 1 - (p.t / p.life);
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.s, 0, Math.PI*2);
+        ctx.fillStyle = `hsla(${p.hue}, 80%, 60%, ${alpha})`;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  
+    // --- Main Loop ---
+    let last = performance.now();
+    function loop(now){
+      requestAnimationFrame(loop);
+      if(!G.running || G.paused) return;
+      let dt = (now - last) / 1000;
+      last = now;
+      dt *= G.timeScale;
+  
+      // Spawn fruits
+      G.spawnCooldown -= dt;
+      if(G.spawnCooldown <= 0){
+        spawnItem();
+        G.spawnCooldown = 0.55 + Math.random()*0.55;
+      }
+  
+      // Update game objects
+      for(const it of G.items) { updateItem(it, dt); }
+      updateParticles(dt);
+      checkSlices();
+  
+      // Remove sliced/expired fruits
+      G.items = G.items.filter(it => !it.sliced && it.ttl > 0);
+  
+      // Render
+      ctx.clearRect(0, 0, W, H);
+      drawBackground();
+      drawItems();
+      drawParticles();
+      drawTrail();
+      drawCursor();
+  
+      // Fade trail when not drawing
+      if(!G.mouse.down && G.mouse.trail.length > 0){
+        G.mouse.trail.shift();
+      }
+    }
+    requestAnimationFrame(loop);
+  
+    // Public helper to replace the slice image dynamically if needed
+    window.replaceSliceImage = function(src){ img.src = src; };
+  
+    // Pause when the tab is hidden
+    document.addEventListener('visibilitychange', ()=>{
+      if(document.hidden) G.paused = true;
+    });
+  
+  })();
+  </script>
+</body>
+</html>
